@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Unity 5-DOF Cartesian Arm — Live Telemetry & Vision Console</title>
+<style>
+  :root {
+    --bg: #0b0f17; --card: #131a26; --border: #233047;
+    --accent: #00e5a8; --warn: #ff5c7a; --text: #e6edf7; --muted: #8a9bb5;
+  }
+  * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 14px; }
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 16px; margin-bottom: 14px;
+  }
+  .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .ok { background: rgba(0,229,168,0.15); color: var(--accent); border: 1px solid var(--accent); }
+  .bad { background: rgba(255,92,122,0.15); color: var(--warn); border: 1px solid var(--warn); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr 340px; gap: 14px; }
+  @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .panel h3 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .cam-wrap {
+    position: relative; width: 100%; aspect-ratio: 4/3; background: #06090f;
+    border-radius: 8px; overflow: hidden; border: 1px solid var(--border);
+  }
+  .cam-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; user-select: none; }
+  .crosshair {
+    position: absolute; inset: 0; pointer-events: none;
+    background:
+      linear-gradient(to right, transparent calc(50% - 1px), rgba(0,229,168,0.6) 50%, transparent calc(50% + 1px)),
+      linear-gradient(to bottom, transparent calc(50% - 1px), rgba(0,229,168,0.6) 50%, transparent calc(50% + 1px));
+    background-size: 36px 36px; background-position: center; background-repeat: no-repeat;
+  }
+  .telem-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .metric {
+    background: #0d131d; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  }
+  .metric .lbl { font-size: 11px; color: var(--muted); }
+  .metric .val { font-size: 18px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .bar-bg { height: 6px; background: #1c2638; border-radius: 4px; margin-top: 5px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--accent); width: 50%; transition: width 0.12s; }
+  .controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  button {
+    background: #1b2538; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px; cursor: pointer; font-weight: 600; font-size: 12px;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: rgba(0,229,168,0.15); border-color: var(--accent); color: var(--accent); }
+  .slider-row { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+  .slider-row input { width: 100%; accent-color: var(--accent); }
+  .hint { font-size: 11px; color: var(--muted); }
+  .badge.busy { background: rgba(250,204,21,0.15); color: #facc15; border: 1px solid #facc15; }
+  .agent-panel { margin-top: 14px; }
+  .agent-head { display: flex; justify-content: space-between; align-items: center; }
+  .prompt-row { display: flex; gap: 8px; }
+  .prompt-row input {
+    flex: 1; background: #0d131d; border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); padding: 10px 12px; font-size: 14px; outline: none;
+  }
+  .prompt-row input:focus { border-color: var(--accent); }
+  .prompt-row button { padding: 10px 18px; font-size: 13px; }
+  .prompt-row button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .agent-quick { grid-template-columns: repeat(4, minmax(0, 120px)); }
+  .log-panel {
+    background: #06090f; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; height: 260px; overflow-y: auto;
+    font-family: Consolas, 'Courier New', monospace; font-size: 12px;
+    line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+  }
+  .log-entry { padding: 1px 0; }
+  .log-entry.info { color: #7dd3fc; }
+  .log-entry.step { color: var(--accent); }
+  .log-entry.result { color: #cbd5e1; }
+  .log-entry.done { color: #facc15; font-weight: 700; }
+  .log-entry.error { color: var(--warn); }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <strong>UNITY 5-DOF CARTESIAN ARM CONSOLE</strong>
+    <span class="hint" style="margin-left:10px;">Bridge: http://127.0.0.1:8000</span>
+  </div>
+  <div>
+    <span id="connBadge" class="badge bad">DISCONNECTED</span>
+  </div>
+</header>
+
+<div class="grid">
+  <!-- 3D Arena Overview Camera -->
+  <div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3>3D Arena Overview (Drag to Orbit · Scroll to Zoom)</h3>
+      <button onclick="resetOrbit()">Reset Cam</button>
+    </div>
+    <div class="cam-wrap" id="overviewBox">
+      <img id="overviewImg" alt="Overview Stream" />
+    </div>
+    <div class="hint" id="orbitInfo">Yaw: 45° · Pitch: 42° · Dist: 3.8m</div>
+  </div>
+
+  <!-- Wrist Eye-in-Hand Camera -->
+  <div class="panel">
+    <h3>Wrist Eye-in-Hand Camera (/look)</h3>
+    <div class="cam-wrap">
+      <img id="wristImg" alt="Wrist Stream" />
+      <div class="crosshair"></div>
+    </div>
+    <div class="hint">Green crosshair marks exact XY plunge point under gripper jaws.</div>
+  </div>
+
+  <!-- Live Telemetry & Jog Controls -->
+  <div class="panel">
+    <h3>Live Joint Telemetry & Degrees</h3>
+    <div class="telem-grid">
+      <div class="metric">
+        <div class="lbl">X RAIL (LATERAL)</div>
+        <div class="val" id="valX">0.000 m</div>
+        <div class="bar-bg"><div class="bar-fill" id="barX"></div></div>
+      </div>
+      <div class="metric">
+        <div class="lbl">Y BRIDGE (DEPTH)</div>
+        <div class="val" id="valY">0.000 m</div>
+        <div class="bar-bg"><div class="bar-fill" id="barY"></div></div>
+      </div>
+      <div class="metric">
+        <div class="lbl">Z COLUMN (HEIGHT)</div>
+        <div class="val" id="valZ">0.000 m</div>
+        <div class="bar-bg"><div class="bar-fill" id="barZ"></div></div>
+      </div>
+      <div class="metric">
+        <div class="lbl">WRIST YAW (ANGLE)</div>
+        <div class="val" id="valYaw">0.0°</div>
+        <div class="bar-bg"><div class="bar-fill" id="barYaw"></div></div>
+      </div>
+      <div class="metric">
+        <div class="lbl">GRIPPER / HOLDING</div>
+        <div class="val" id="valGrip" style="font-size:14px;">OPEN</div>
+      </div>
+      <div class="metric">
+        <div class="lbl">LASER DEPTH / COLLISION</div>
+        <div class="val" id="valDepth" style="font-size:14px;">0.00 m</div>
+      </div>
+    </div>
+
+    <h3>Manual Axis Sliders</h3>
+    <div class="slider-row">
+      <label>X Position: <span id="lblSldX">0.00</span> m</label>
+      <input type="range" id="sldX" min="-1.4" max="1.4" step="0.05" value="0" onchange="sendAbsolute()" />
+    </div>
+    <div class="slider-row">
+      <label>Y Position: <span id="lblSldY">0.00</span> m</label>
+      <input type="range" id="sldY" min="-1.4" max="1.4" step="0.05" value="0" onchange="sendAbsolute()" />
+    </div>
+    <div class="slider-row">
+      <label>Z Height: <span id="lblSldZ">0.85</span> m</label>
+      <input type="range" id="sldZ" min="0.15" max="1.20" step="0.05" value="0.85" onchange="sendAbsolute()" />
+    </div>
+    <div class="slider-row">
+      <label>Wrist Yaw: <span id="lblSldYaw">0</span>°</label>
+      <input type="range" id="sldYaw" min="-180" max="180" step="5" value="0" onchange="sendAbsolute()" />
+    </div>
+
+    <h3>Actions & Arena Modes</h3>
+    <div class="controls">
+      <button class="primary" onclick="postCmd('/grip')">Grip</button>
+      <button onclick="postCmd('/release')">Release</button>
+      <button onclick="postCmd('/reset')">Reset Arm</button>
+      <button onclick="postCmd('/jumble')">Jumble</button>
+      <button onclick="postCmd('/spawn_random')">Random</button>
+      <button onclick="toggleFollow()">Follow Tip</button>
+    </div>
+  </div>
+</div>
+
+<!-- Agent Command Console -->
+<div class="panel agent-panel">
+  <div class="agent-head">
+    <h3>Agent Command Console</h3>
+    <span id="agentBadge" class="badge bad">BRIDGE OFFLINE</span>
+  </div>
+  <div class="prompt-row">
+    <input id="promptInput" type="text" placeholder="Enter a command, e.g. 'pick up the red cube' — or type reset / jumble / random" autocomplete="off" />
+    <button class="primary" id="runBtn" onclick="runAgent()">Run</button>
+  </div>
+  <div class="controls agent-quick">
+    <button onclick="runShortcut('reset')">Reset</button>
+    <button onclick="runShortcut('jumble')">Jumble</button>
+    <button onclick="runShortcut('random')">Random</button>
+    <button onclick="clearLogView()">Clear View</button>
+  </div>
+  <div id="logPanel" class="log-panel"><div class="hint">No logs yet.</div></div>
+</div>
+
+<script>
+const API = "http://127.0.0.1:8000";
+let orbit = { yaw: 45, pitch: 42, distance: 3.8, follow_robot: false };
+let dragging = false, lastMouse = { x: 0, y: 0 };
+
+async function postCmd(path, body = {}) {
+  try {
+    await fetch(API + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+  } catch (e) {}
+}
+
+function sendAbsolute() {
+  const x = parseFloat(document.getElementById("sldX").value);
+  const y = parseFloat(document.getElementById("sldY").value);
+  const z = parseFloat(document.getElementById("sldZ").value);
+  const yaw = parseFloat(document.getElementById("sldYaw").value);
+  document.getElementById("lblSldX").textContent = x.toFixed(2);
+  document.getElementById("lblSldY").textContent = y.toFixed(2);
+  document.getElementById("lblSldZ").textContent = z.toFixed(2);
+  document.getElementById("lblSldYaw").textContent = yaw.toFixed(0);
+  postCmd("/move_arm", { x, has_x: true, y, has_y: true, z, has_z: true, yaw, has_yaw: true });
+}
+
+function resetOrbit() {
+  orbit = { yaw: 45, pitch: 42, distance: 3.8, follow_robot: false };
+  postCmd("/camera/orbit", { reset: true });
+}
+
+function toggleFollow() {
+  orbit.follow_robot = !orbit.follow_robot;
+  postCmd("/camera/orbit", { follow_robot: orbit.follow_robot, has_follow: true });
+}
+
+const box = document.getElementById("overviewBox");
+box.addEventListener("mousedown", e => { dragging = true; lastMouse = { x: e.clientX, y: e.clientY }; });
+window.addEventListener("mouseup", () => dragging = false);
+window.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  orbit.yaw = (orbit.yaw + (e.clientX - lastMouse.x) * 0.5 + 360) % 360;
+  orbit.pitch = Math.max(10, Math.min(85, orbit.pitch + (e.clientY - lastMouse.y) * 0.4));
+  lastMouse = { x: e.clientX, y: e.clientY };
+  postCmd("/camera/orbit", { yaw: orbit.yaw, has_yaw: true, pitch: orbit.pitch, has_pitch: true });
+});
+box.addEventListener("wheel", e => {
+  e.preventDefault();
+  orbit.distance = Math.max(1.0, Math.min(7.5, orbit.distance + e.deltaY * 0.002));
+  postCmd("/camera/orbit", { distance: orbit.distance, has_distance: true });
+}, { passive: false });
+
+async function pollState() {
+  try {
+    const r = await fetch(API + "/state");
+    const st = await r.json();
+    document.getElementById("connBadge").textContent = "LIVE · PORT 8000";
+    document.getElementById("connBadge").className = "badge ok";
+
+    document.getElementById("valX").textContent = `${st.x.toFixed(3)} m`;
+    document.getElementById("valY").textContent = `${st.y.toFixed(3)} m`;
+    document.getElementById("valZ").textContent = `${st.z.toFixed(3)} m`;
+    document.getElementById("valYaw").textContent = `${st.yaw.toFixed(1)}°`;
+    document.getElementById("valGrip").textContent = st.holding ? `HOLD: ${st.holding}` : (st.grip_open ? "OPEN" : "CLOSED");
+    document.getElementById("valDepth").textContent = `${st.depth_m.toFixed(2)} m ${st.collided ? "· HIT!" : ""}`;
+
+    document.getElementById("barX").style.width = `${((st.x + 1.5) / 3.0) * 100}%`;
+    document.getElementById("barY").style.width = `${((st.y + 1.5) / 3.0) * 100}%`;
+    document.getElementById("barZ").style.width = `${((st.z - 0.15) / 1.05) * 100}%`;
+    document.getElementById("barYaw").style.width = `${((st.yaw + 180) / 360) * 100}%`;
+    document.getElementById("orbitInfo").textContent =
+      `Yaw: ${orbit.yaw.toFixed(0)}° · Pitch: ${orbit.pitch.toFixed(0)}° · Dist: ${orbit.distance.toFixed(1)}m`;
+  } catch (e) {
+    document.getElementById("connBadge").textContent = "UNITY NOT PLAYING";
+    document.getElementById("connBadge").className = "badge bad";
+  }
+}
+
+function refreshCameras() {
+  const t = Date.now();
+  document.getElementById("overviewImg").src = `${API}/overview?t=${t}`;
+  document.getElementById("wristImg").src = `${API}/look?t=${t}`;
+}
+
+const BRIDGE = (location.protocol === "http:" || location.protocol === "https:")
+  ? location.origin
+  : "http://127.0.0.1:8001";
+let lastLogId = 0;
+let latestLogId = 0;
+let agentRunning = false;
+
+async function postBridge(path, body) {
+  const r = await fetch(BRIDGE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {})
+  });
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const msg = data.error || data.detail || ("HTTP " + r.status);
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return data;
+}
+
+async function runAgent(overrideCommand) {
+  const input = document.getElementById("promptInput");
+  const cmd = (overrideCommand !== undefined ? overrideCommand : input.value).trim();
+  if (!cmd || agentRunning) return;
+  try {
+    const res = await postBridge("/run", { command: cmd });
+    if (overrideCommand === undefined) input.value = "";
+    appendLocalLog("info", "Queued: " + res.command);
+    pollLogs();
+  } catch (e) {
+    appendLocalLog("error", "Bridge error: " + e.message);
+  }
+}
+
+function runShortcut(cmd) { runAgent(cmd); }
+
+function appendLocalLog(kind, text) {
+  const panel = document.getElementById("logPanel");
+  if (panel.querySelector(".hint")) panel.innerHTML = "";
+  const div = document.createElement("div");
+  div.className = "log-entry " + kind;
+  div.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+  panel.appendChild(div);
+  panel.scrollTop = panel.scrollHeight;
+}
+
+function clearLogView() {
+  lastLogId = latestLogId;
+  document.getElementById("logPanel").innerHTML = '<div class="hint">No logs yet.</div>';
+}
+
+function setAgentBadge(running, job) {
+  const badge = document.getElementById("agentBadge");
+  const btn = document.getElementById("runBtn");
+  agentRunning = running;
+  btn.disabled = running;
+  if (running) {
+    badge.textContent = "RUNNING";
+    badge.className = "badge busy";
+  } else {
+    const failed = job && job.status === "failed";
+    badge.textContent = failed ? "ERROR" : "IDLE · PORT 8001";
+    badge.className = "badge " + (failed ? "bad" : "ok");
+  }
+}
+
+function renderLogs(logs) {
+  const panel = document.getElementById("logPanel");
+  if (!logs.length) return;
+  latestLogId = logs[logs.length - 1].id;
+  const stick = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 80;
+  let added = false;
+  for (const entry of logs) {
+    if (entry.id <= lastLogId) continue;
+    if (panel.querySelector(".hint")) panel.innerHTML = "";
+    const div = document.createElement("div");
+    div.className = "log-entry " + (entry.kind || "info");
+    div.textContent = `[${entry.time}] ${entry.text}`;
+    panel.appendChild(div);
+    lastLogId = entry.id;
+    added = true;
+  }
+  if (added && stick) panel.scrollTop = panel.scrollHeight;
+}
+
+async function pollLogs() {
+  try {
+    const r = await fetch(BRIDGE + "/logs");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    renderLogs(data.logs || []);
+    setAgentBadge(!!data.running, data.job);
+  } catch (e) {
+    const badge = document.getElementById("agentBadge");
+    badge.textContent = "BRIDGE OFFLINE";
+    badge.className = "badge bad";
+  }
+}
+
+document.getElementById("promptInput").addEventListener("keydown", e => {
+  if (e.key === "Enter") runAgent();
+});
+
+setInterval(pollState, 180);
+setInterval(refreshCameras, 220);
+setInterval(pollLogs, 500);
+pollLogs();
+</script>
+</body>
+</html>

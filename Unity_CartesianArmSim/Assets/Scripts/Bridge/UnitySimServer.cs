@@ -141,12 +141,26 @@ namespace CartesianArm.Bridge
                 else if (path == "/move_arm")
                 {
                     var cmd = string.IsNullOrWhiteSpace(body) ? new MoveArmCmd() : JsonUtility.FromJson<MoveArmCmd>(body);
-                    var outObj = RunOnMainThread(() => armController.MoveArm(
-                        cmd.has_x ? cmd.x : (float?)null,
-                        cmd.has_y ? cmd.y : (float?)null,
-                        cmd.has_z ? cmd.z : (float?)null,
-                        cmd.has_yaw ? cmd.yaw : (float?)null
-                    ));
+                    bool isDelta = body.Contains("\"dx\"") || body.Contains("\"dy\"") || body.Contains("\"dz\"") || body.Contains("\"dyaw\"");
+                    var outObj = RunOnMainThread(() =>
+                    {
+                        if (isDelta)
+                        {
+                            var cur = armController.GetState();
+                            return armController.MoveArm(
+                                cur.x + cmd.dx,
+                                cur.y + cmd.dy,
+                                cur.z + cmd.dz,
+                                cur.yaw + cmd.dyaw
+                            );
+                        }
+                        return armController.MoveArm(
+                            body.Contains("\"x\"") ? cmd.x : (float?)null,
+                            body.Contains("\"y\"") ? cmd.y : (float?)null,
+                            body.Contains("\"z\"") ? cmd.z : (float?)null,
+                            body.Contains("\"yaw\"") ? cmd.yaw : (float?)null
+                        );
+                    });
                     WriteJson(res, MiniJson.Serialize(outObj));
                 }
                 else if (path == "/grip")
@@ -244,6 +258,10 @@ namespace CartesianArm.Bridge
             public float y; public bool has_y;
             public float z; public bool has_z;
             public float yaw; public bool has_yaw;
+            public float dx;
+            public float dy;
+            public float dz;
+            public float dyaw;
         }
 
         [Serializable]

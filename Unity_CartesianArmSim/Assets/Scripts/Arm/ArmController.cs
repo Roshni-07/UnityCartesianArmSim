@@ -73,7 +73,7 @@ namespace CartesianArm.Arm
         {
             SetPrismaticTarget(xCarriage, _targetX);
             SetPrismaticTarget(yBridge, _targetY);
-            float zDrive = Mathf.Clamp(_targetZ - 1.05f, -0.95f, 0.15f);
+            float zDrive = Mathf.Clamp(_targetZ - 0.16f, 0.0f, 1.10f);
             SetPrismaticTarget(zColumn, zDrive);
             SetRevoluteTarget(wristYaw, _targetYaw);
 
