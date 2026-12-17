@@ -129,7 +129,6 @@ def draw_cartesian_hud(img, state):
     ink, edge = (56, 189, 248), (0, 0, 0)
     cx, cy = IMG_W // 2, IMG_H // 2
 
-    # Center crosshair + 0.2m / 0.4m planar guide rings
     d.line([(cx - 24, cy), (cx + 24, cy)], fill=edge, width=4)
     d.line([(cx, cy - 24), (cx, cy + 24)], fill=edge, width=4)
     d.line([(cx - 24, cy), (cx + 24, cy)], fill=ink, width=2)
@@ -407,7 +406,6 @@ class CartesianArmAgent:
         if isinstance(state.get("holding"), bool):
             self.holding = state["holding"]
 
-        # Track visited workspace quadrants during search for missing-object detection
         if not self.holding and "x" in state and "y" in state:
             qx = 1 if float(state["x"]) >= 0 else -1
             qy = 1 if float(state["y"]) >= 0 else -1

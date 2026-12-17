@@ -1,249 +1,238 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 
-namespace CartesianArm.Arm
+[Serializable]
+public class ArmState
 {
-    [Serializable]
-    public class ArmStateDto
+    public float x;
+    public float y;
+    public float z;
+    public float yaw;
+    public bool grip_open;
+    public bool holding;
+    public string held_name;
+    public bool collided;
+    public float depth_m;
+}
+
+public class ArmController : MonoBehaviour
+{
+    [Header("ArticulationBody Joints")]
+    public ArticulationBody xCarriage;
+    public ArticulationBody yBridge;
+    public ArticulationBody zColumn;
+    public ArticulationBody wristYaw;
+    public ArticulationBody leftFinger;
+    public ArticulationBody rightFinger;
+
+    [Header("Gripper & Sensor")]
+    public Transform gripperTip;
+    public LayerMask grabbableLayer = 1 << 8;
+    public LayerMask obstacleLayer = 1 << 9;
+    public float gripRadius = 0.22f;
+    public float maxDepthM = 3.0f;
+
+    [Header("Workspace Limits (Metres / Degrees)")]
+    public Vector2 xLimits = new Vector2(-1.5f, 1.5f);
+    public Vector2 yLimits = new Vector2(-1.5f, 1.5f);
+    public Vector2 zLimits = new Vector2(-0.95f, 0.15f); // Z drive relative to mounted rail
+    public Vector2 yawLimits = new Vector2(-180f, 180f);
+    public float fingerOpenTarget = 0.08f;
+    public float fingerClosedTarget = 0.0f;
+
+    [Header("Motion Settings")]
+    public float targetX = 0f;
+    public float targetY = 0f;
+    public float targetZ = 0f;
+    public float targetYaw = 0f;
+    public bool gripOpen = true;
+    public bool lastCollided = false;
+
+    private FixedJoint _grabJoint;
+    private Rigidbody _heldBody;
+    private float _currentDepth = -1f;
+
+    void Start()
     {
-        public float x;
-        public float y;
-        public float z;
-        public float yaw;
-        public bool grip_open;
-        public string holding;
-        public bool collided;
-        public float depth_m;
+        ApplyTargets();
+        UpdateDepthRay();
     }
 
-    public class ArmController : MonoBehaviour
+    void FixedUpdate()
     {
-        [Header("Articulation Joints (5-DOF)")]
-        public ArticulationBody xCarriage;
-        public ArticulationBody yBridge;
-        public ArticulationBody zColumn;
-        public ArticulationBody wristYaw;
-        public ArticulationBody leftFinger;
-        public ArticulationBody rightFinger;
+        ApplyTargets();
+        UpdateDepthRay();
+    }
 
-        [Header("End-Effector & Sensors")]
-        public Transform gripperTip;
-        public LayerMask grabbableLayer;
-        public LayerMask obstacleLayer;
+    private void ApplyTargets()
+    {
+        SetDriveTarget(xCarriage, Mathf.Clamp(targetX, xLimits.x, xLimits.y));
+        SetDriveTarget(yBridge, Mathf.Clamp(targetY, yLimits.x, yLimits.y));
+        SetDriveTarget(zColumn, Mathf.Clamp(targetZ, zLimits.x, zLimits.y));
+        SetDriveTarget(wristYaw, Mathf.Clamp(targetYaw, yawLimits.x, yawLimits.y));
 
-        [Header("Workspace Limits (Day-1 Contract)")]
-        public Vector2 xLimits = new Vector2(-1.5f, 1.5f);
-        public Vector2 yLimits = new Vector2(-1.5f, 1.5f);
-        public Vector2 zHeightLimits = new Vector2(0.15f, 1.20f);
+        float fTarget = gripOpen ? fingerOpenTarget : fingerClosedTarget;
+        SetDriveTarget(leftFinger, fTarget);
+        SetDriveTarget(rightFinger, -fTarget);
+    }
 
-        private float _targetX;
-        private float _targetY;        // planar depth (world Z)
-        private float _targetZ = 0.85f; // vertical height (world Y)
-        private float _targetYaw;
-        private bool _gripOpen = true;
-        private bool _lastCollided;
+    private void SetDriveTarget(ArticulationBody body, float target)
+    {
+        if (body == null) return;
+        ArticulationDrive drive = body.xDrive;
+        drive.target = target;
+        body.xDrive = drive;
+    }
 
-        private Rigidbody _heldBody;
-        private FixedJoint _gripJoint;
-
-        private void Start()
+    private void UpdateDepthRay()
+    {
+        if (gripperTip == null)
         {
-            ResetArm();
+            _currentDepth = -1f;
+            return;
         }
-
-        public void ResetArm()
+        Ray ray = new Ray(gripperTip.position, Vector3.down);
+        if (Physics.Raycast(ray, out RaycastHit hit, maxDepthM, grabbableLayer | obstacleLayer | (1 << 0)))
         {
-            ReleaseObject();
-            _targetX = 0f;
-            _targetY = 0f;
-            _targetZ = 0.85f;
-            _targetYaw = 0f;
-            _gripOpen = true;
-            _lastCollided = false;
-            ApplyDriveTargets();
+            _currentDepth = (float)Math.Round(hit.distance, 3);
         }
-
-        private void FixedUpdate()
+        else
         {
-            ApplyDriveTargets();
+            _currentDepth = -1f;
         }
+    }
 
-        private void ApplyDriveTargets()
+    public ArmState MoveArmRelative(float dx, float dy, float dz, float dyaw)
+    {
+        lastCollided = false;
+
+        Vector3 delta = new Vector3(dx, dz, dy);
+        if (gripperTip != null && delta.magnitude > 0.02f)
         {
-            SetPrismaticTarget(xCarriage, _targetX);
-            SetPrismaticTarget(yBridge, _targetY);
-            float zDrive = Mathf.Clamp(_targetZ - 0.16f, 0.0f, 1.10f);
-            SetPrismaticTarget(zColumn, zDrive);
-            SetRevoluteTarget(wristYaw, _targetYaw);
-
-            float fingerPos = _gripOpen ? 0.07f : 0.005f;
-            SetPrismaticTarget(leftFinger, fingerPos);
-            SetPrismaticTarget(rightFinger, fingerPos);
-        }
-
-        private static void SetPrismaticTarget(ArticulationBody body, float target)
-        {
-            if (body == null) return;
-            var drive = body.xDrive;
-            drive.target = target;
-            body.xDrive = drive;
-        }
-
-        private static void SetRevoluteTarget(ArticulationBody body, float targetDeg)
-        {
-            if (body == null) return;
-            var drive = body.xDrive;
-            drive.target = targetDeg;
-            body.xDrive = drive;
-        }
-
-        public ArmStateDto GetState()
-        {
-            Vector3 tipPos = gripperTip != null ? gripperTip.position : new Vector3(_targetX, _targetZ, _targetY);
-            return new ArmStateDto
+            if (Physics.SphereCast(gripperTip.position, 0.08f, delta.normalized, out RaycastHit hit, delta.magnitude, obstacleLayer))
             {
-                x = (float)Math.Round(tipPos.x, 3),
-                y = (float)Math.Round(tipPos.z, 3),
-                z = (float)Math.Round(tipPos.y, 3),
-                yaw = (float)Math.Round(_targetYaw, 1),
-                grip_open = _gripOpen,
-                holding = _heldBody != null ? _heldBody.gameObject.name : null,
-                collided = _lastCollided,
-                depth_m = GetDownwardDepth()
-            };
-        }
-
-        public float GetDownwardDepth()
-        {
-            Vector3 origin = gripperTip != null ? gripperTip.position : new Vector3(_targetX, _targetZ, _targetY);
-            int mask = ~(1 << LayerMask.NameToLayer("RobotArm"));
-            if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, 3.0f, mask))
-            {
-                return (float)Math.Round(hit.distance, 3);
+                lastCollided = true;
+                float safeDist = Mathf.Max(0f, hit.distance - 0.06f);
+                Vector3 safeDelta = delta.normalized * safeDist;
+                targetX = Mathf.Clamp(targetX + safeDelta.x, xLimits.x, xLimits.y);
+                targetY = Mathf.Clamp(targetY + safeDelta.z, yLimits.x, yLimits.y);
+                targetZ = Mathf.Clamp(targetZ + safeDelta.y, zLimits.x, zLimits.y);
+                ApplyTargets();
+                UpdateDepthRay();
+                return GetState();
             }
-            return 3.0f;
         }
 
-        public Dictionary<string, object> MoveArm(float? x, float? y, float? z, float? yaw)
+        targetX = Mathf.Clamp(targetX + dx, xLimits.x, xLimits.y);
+        targetY = Mathf.Clamp(targetY + dy, yLimits.x, yLimits.y);
+        targetZ = Mathf.Clamp(targetZ + dz, zLimits.x, zLimits.y);
+        targetYaw = Mathf.Clamp(targetYaw + dyaw, yawLimits.x, yawLimits.y);
+
+        ApplyTargets();
+        UpdateDepthRay();
+        return GetState();
+    }
+
+    public bool TryGrip(out string heldName)
+    {
+        heldName = _heldBody != null ? _heldBody.gameObject.name : "";
+        if (_heldBody != null) return true;
+
+        gripOpen = false;
+        ApplyTargets();
+
+        if (gripperTip == null) return false;
+
+        Collider[] hits = Physics.OverlapSphere(gripperTip.position, gripRadius, grabbableLayer);
+        Rigidbody closest = null;
+        float minDist = float.MaxValue;
+
+        foreach (var col in hits)
         {
-            _lastCollided = false;
-            float nextX = Mathf.Clamp(x ?? _targetX, xLimits.x, xLimits.y);
-            float nextY = Mathf.Clamp(y ?? _targetY, yLimits.x, yLimits.y);
-            float nextZ = Mathf.Clamp(z ?? _targetZ, zHeightLimits.x, zHeightLimits.y);
-            float nextYaw = Mathf.Clamp(yaw ?? _targetYaw, -180f, 180f);
-
-            Vector3 start = new Vector3(_targetX, _targetZ, _targetY);
-            Vector3 end = new Vector3(nextX, nextZ, nextY);
-            Vector3 delta = end - start;
-            float dist = delta.magnitude;
-
-            if (dist > 0.01f)
+            if (col.attachedRigidbody == null) continue;
+            float d = Vector3.Distance(gripperTip.position, col.ClosestPoint(gripperTip.position));
+            if (d < minDist)
             {
-                float radius = _heldBody != null ? 0.16f : 0.10f;
-                int mask = obstacleLayer | (_heldBody == null ? grabbableLayer : 0);
-                if (Physics.SphereCast(start, radius, delta.normalized, out RaycastHit hit, dist, mask))
-                {
-                    float safeDist = Mathf.Max(0f, hit.distance - 0.05f);
-                    Vector3 safePos = start + delta.normalized * safeDist;
-                    nextX = safePos.x;
-                    nextZ = safePos.y;
-                    nextY = safePos.z;
-                    _lastCollided = true;
-                }
+                minDist = d;
+                closest = col.attachedRigidbody;
             }
-
-            _targetX = nextX;
-            _targetY = nextY;
-            _targetZ = nextZ;
-            _targetYaw = nextYaw;
-            ApplyDriveTargets();
-
-            return new Dictionary<string, object>
-            {
-                { "ok", true },
-                { "collided", _lastCollided },
-                { "state", GetState() }
-            };
         }
 
-        public Dictionary<string, object> GripObject()
+        if (closest != null)
         {
-            _gripOpen = false;
-            ApplyDriveTargets();
-
-            if (_heldBody != null)
-            {
-                return new Dictionary<string, object> { { "ok", true }, { "holding", _heldBody.name } };
-            }
-
-            Vector3 origin = gripperTip != null ? gripperTip.position : new Vector3(_targetX, _targetZ, _targetY);
-            Collider[] hits = Physics.OverlapSphere(origin, 0.18f, grabbableLayer);
-            Rigidbody best = null;
-            float bestDist = float.MaxValue;
-
-            foreach (var col in hits)
-            {
-                if (col.attachedRigidbody == null) continue;
-                float d = Vector3.Distance(origin, col.bounds.center);
-                if (d < bestDist)
-                {
-                    bestDist = d;
-                    best = col.attachedRigidbody;
-                }
-            }
-
-            if (best != null && wristYaw != null)
-            {
-                _heldBody = best;
-                _gripJoint = best.gameObject.AddComponent<FixedJoint>();
-                _gripJoint.connectedArticulationBody = wristYaw;
-                _gripJoint.breakForce = Mathf.Infinity;
-                return new Dictionary<string, object>
-                {
-                    { "ok", true },
-                    { "holding", _heldBody.gameObject.name }
-                };
-            }
-
-            _gripOpen = true;
-            ApplyDriveTargets();
-            return new Dictionary<string, object> { { "ok", false }, { "holding", null } };
+            _heldBody = closest;
+            _grabJoint = gripperTip.gameObject.AddComponent<FixedJoint>();
+            _grabJoint.connectedBody = _heldBody;
+            _grabJoint.breakForce = 5000f;
+            _grabJoint.breakTorque = 5000f;
+            heldName = _heldBody.gameObject.name;
+            return true;
         }
 
-        public Dictionary<string, object> ReleaseObject()
+        return false;
+    }
+
+    public bool Release(out bool inZone)
+    {
+        inZone = false;
+        gripOpen = true;
+        ApplyTargets();
+
+        if (_heldBody == null) return false;
+
+        GameObject releasedObj = _heldBody.gameObject;
+        if (_grabJoint != null)
         {
-            _gripOpen = true;
-            ApplyDriveTargets();
-
-            bool wasHolding = _heldBody != null;
-            string releasedName = wasHolding ? _heldBody.gameObject.name : null;
-            bool inDropZone = false;
-
-            if (_gripJoint != null)
-            {
-                Destroy(_gripJoint);
-                _gripJoint = null;
-            }
-
-            if (_heldBody != null)
-            {
-                if (Physics.Raycast(_heldBody.worldCenterOfMass, Vector3.down, out RaycastHit hit, 1.5f))
-                {
-                    if (hit.collider.CompareTag("DropZone"))
-                    {
-                        inDropZone = true;
-                    }
-                }
-                _heldBody = null;
-            }
-
-            return new Dictionary<string, object>
-            {
-                { "ok", wasHolding },
-                { "released", releasedName },
-                { "in_zone", inDropZone }
-            };
+            Destroy(_grabJoint);
+            _grabJoint = null;
         }
+        _heldBody = null;
+
+        GameObject[] zones = GameObject.FindGameObjectsWithTag("DropZone");
+        foreach (var z in zones)
+        {
+            Collider zCol = z.GetComponent<Collider>();
+            if (zCol != null && zCol.bounds.Contains(releasedObj.transform.position))
+            {
+                inZone = true;
+                break;
+            }
+        }
+
+        return true;
+    }
+
+    public void ResetArm()
+    {
+        if (_grabJoint != null)
+        {
+            Destroy(_grabJoint);
+            _grabJoint = null;
+        }
+        _heldBody = null;
+        gripOpen = true;
+        lastCollided = false;
+        targetX = 0f;
+        targetY = 0f;
+        targetZ = 0f;
+        targetYaw = 0f;
+        ApplyTargets();
+        UpdateDepthRay();
+    }
+
+    public ArmState GetState()
+    {
+        return new ArmState
+        {
+            x = (float)Math.Round(targetX, 3),
+            y = (float)Math.Round(targetY, 3),
+            z = (float)Math.Round(targetZ, 3),
+            yaw = (float)Math.Round(targetYaw, 1),
+            grip_open = gripOpen,
+            holding = _heldBody != null,
+            held_name = _heldBody != null ? _heldBody.gameObject.name : null,
+            collided = lastCollided,
+            depth_m = _currentDepth
+        };
     }
 }
